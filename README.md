@@ -1,16 +1,26 @@
 # PayOps Platform
 
-An end-to-end payment orchestration, e-commerce, and Kubernetes GitOps platform. This umbrella repository consolidates the three core repositories as Git submodules:
+An end-to-end **B2B2C** payment orchestration, e-commerce, and cloud-native Kubernetes GitOps platform.
 
-| Repository | Upstream | Purpose | Core Stack |
+## Business Idea (B2B2C)
+
+PayOps Platform models a complete **Business-to-Business-to-Consumer (B2B2C)** commerce and payments ecosystem:
+
+- **B2B — Payment Orchestration & Control Plane ([`PayOps`](PayOps))**: Acts as a multi-tenant payment infrastructure provider for merchants. Merchants integrate via API keys (`sk_test_` / `sk_live_`) to accept payments through a hosted checkout, vault cards securely (AES-256-GCM), configure smart multi-PSP routing (`MockStripe`, `MockPaymob`) with automatic failover, manage RBAC & webhooks, and generate PDF invoices and merchant billing runs.
+- **B2C — E-Commerce Storefront ([`Payops-ecommerce`](Payops-ecommerce))**: Acts as the consumer-facing merchant storefront where end customers browse products, manage carts, place orders, and download invoices. Instead of coupling directly to individual payment processors, the storefront delegates payment collection and invoicing to the PayOps B2B gateway and settles orders asynchronously via signed webhooks into a double-entry financial ledger.
+
+This umbrella repository consolidates the three application/GitOps submodules alongside the AWS Terraform infrastructure:
+
+| Component | Upstream / Path | Purpose | Core Stack |
 | :--- | :--- | :--- | :--- |
-| **[`PayOps`](PayOps)** | [`MohamedTantawey/PayOps`](https://github.com/MohamedTantawey/PayOps.git) | Payment Orchestration & Control Plane (multi-PSP routing, PCI vault, billing, PDF invoicing, webhooks, hosted checkout) | Node.js 20+, Express 4, React 18 + Vite, PostgreSQL 16, Redis 7 |
-| **[`Payops-ecommerce`](Payops-ecommerce)** | [`abdalrhman-mostafa/Payops-ecommerce`](https://github.com/abdalrhman-mostafa/Payops-ecommerce.git) | Microservices E-Commerce Storefront & Financial Backend (storefront, BFF, double-entry ledger, identity, worker) | Next.js 15, TypeScript, Prisma, PostgreSQL 16, OpenTelemetry |
+| **[`PayOps`](PayOps)** | [`MohamedTantawey/PayOps`](https://github.com/MohamedTantawey/PayOps.git) | B2B Payment Orchestration & Control Plane (multi-PSP routing, PCI vault, billing, PDF invoicing, webhooks, hosted checkout) | Node.js 20+, Express 4, React 18 + Vite, PostgreSQL 16, Redis 7 |
+| **[`Payops-ecommerce`](Payops-ecommerce)** | [`abdalrhman-mostafa/Payops-ecommerce`](https://github.com/abdalrhman-mostafa/Payops-ecommerce.git) | B2C Microservices E-Commerce Storefront & Financial Backend (storefront, BFF, double-entry ledger, identity, worker) | Next.js 15, TypeScript, Prisma, PostgreSQL 16, OpenTelemetry |
 | **[`payops-gitops`](payops-gitops)** | [`abdalrhman-mostafa/payops-gitops`](https://github.com/abdalrhman-mostafa/payops-gitops.git) | Kubernetes GitOps CD & Cluster Operations (Argo CD App-of-Apps, Kustomize overlays, Helm add-ons, Ansible bootstraps) | Kubernetes, Argo CD, Kustomize, Helm, External Secrets Operator, Ansible |
+| **[`terraform`](terraform)** | [`terraform/`](terraform) | Modular AWS IaC for EKS, VPC, IAM/IRSA, ECR, Ingress, Argo CD, and optional S3 invoice storage | Terraform, AWS (EKS, VPC, ECR, EBS CSI, S3, IAM), Helm |
 
 ---
 
-## Platform Architecture
+## System Design & Backend API Workflow
 
 ```mermaid
 flowchart LR
@@ -57,45 +67,100 @@ flowchart LR
     PayOpsWorker -->|"Signed Webhook (X-PayOps-Signature)"| Commerce
 ```
 
+### Backend APIs
+
+- **PayOps B2B Control Plane (`PayOps/backend`)**:
+  - `/api/payments` — Payment intent lifecycle (create, confirm, capture, refund) with `SELECT ... FOR UPDATE` state locking, `Idempotency-Key` enforcement, and `x-payops-mode` (`test`/`live`) isolation.
+  - `/api/routing` — Smart routing rule & algorithm management (`single`, `priority`, `volume_split`, `rule`) with Gateway Status Mapping (GSM) failover across PSP connectors.
+  - `/api/webhooks` — Merchant webhook registration, HMAC-SHA256 signing, and manual/automatic delivery replay.
+  - `/api/invoices` & `/api/billing` — PDFKit invoice generation/retrieval and merchant billing runs.
+  - `/api/admin` & `/status` — RBAC, API key issuance, Swagger UI (`/api-docs`), and Prometheus `/metrics`.
+- **Payops-ecommerce B2C Services (`Payops-ecommerce/services`)**:
+  - `identity` (`:3200`) — Customer registration/login (`scrypt`), session management, and persistent shopping carts (`identity-db`).
+  - `commerce` (`/api/*`) — Product catalog (`/api/catalog`), checkout orchestration (`/api/checkout`, `/api/marketplace/checkout`), refunds (`/api/refunds`), webhook settlement (`/api/webhooks/payops`, `/api/webhooks/stripe`), double-entry `LedgerEntry` accounting, outbox events, and `/api/internal/maintenance` (`commerce-db`).
+  - `web` (Next.js 15) — Storefront UI and allowlisted BFF proxy forwarding `x-service-token` to `identity` and `commerce`, plus `/api/invoice` for streaming PayOps PDF invoices.
+
 ### End-to-End Checkout & Settlement Flow
 
 1. **Checkout Initiation**: A customer checks out in `Payops-ecommerce` (`web` → `commerce`). `commerce` calls `POST ${GATEWAY_URL}/api/payments` (`confirm: false`, `Idempotency-Key`, `return_url`, `cancel_url`) and redirects the browser to `${GATEWAY_PUBLIC_URL}${intent.pay_path}`.
-2. **Hosted Checkout & Smart Routing**: `PayOps` (`frontend` → `backend`) tokenizes the card in its AES-256-GCM PCI vault (`vault_tokens`) and runs the active routing algorithm (`single`, `priority`, `volume_split`, or `rule`) across configured connectors (`MockStripe`, `MockPaymob`). Gateway Status Mapping (GSM) aborts on hard declines and fails over on soft declines or 5xx/timeouts.
+2. **Hosted Checkout & Smart Routing**: `PayOps` (`frontend` → `backend`) tokenizes the card in its AES-256-GCM PCI vault (`vault_tokens`) and runs the active routing algorithm across configured connectors (`MockStripe`, `MockPaymob`). GSM aborts on hard declines and fails over on soft declines or 5xx/timeouts.
 3. **Async Webhooks & Invoicing**: `PayOps` `backend` pushes jobs onto Redis (`payops:jobs:queue`) and analytics events onto Redis Streams (`payops:analytics:test` / `payops:analytics:live`). `PayOps` `worker` pops jobs via `BRPOP` to generate PDF invoices (PDFKit) and deliver HMAC-SHA256-signed webhooks (`X-PayOps-Signature`, `X-PayOps-Timestamp`).
 4. **Order Settlement & Invoice Download**: `commerce` verifies the webhook signature at `POST /api/webhooks/payops`, marks the order settled, posts double-entry `LedgerEntry` rows, and emits cart-cleanup outbox events. Customers can then download their PDF invoice from `/checkout/success` via `web`'s `/api/invoice` proxy.
 
 ---
 
-## Repository Breakdown
+## CI/CD Workflow (Jenkins + SonarQube + Argo CD GitOps)
 
-### 1. [`PayOps`](PayOps) — Payment Orchestration & Control Plane
+```mermaid
+flowchart LR
+    Git["Git Push (PayOps / Payops-ecommerce)"] --> Jenkins["Jenkins CI"]
+    Jenkins --> Unit["Unit Tests & Compose Config Validation"]
+    Unit --> Sonar["SonarQube Analysis & Quality Gate"]
+    Sonar --> Build["Docker Compose Build (8 Images)"]
+    Build --> E2E["Isolated Compose Stack + Integration & Smoke Tests"]
+    E2E --> Push["Push Tagged Images (Docker Hub & Amazon ECR)"]
+    Push --> GitOps["payops-gitops (Kustomize Overlays)"]
+    GitOps --> Argo["Argo CD (App-of-Apps, selfHeal & prune)"]
+    Argo --> K8s["Kind (dev) / Amazon EKS (prod)"]
+```
 
-A Yarn workspaces monorepo (`payops-monorepo`) containing four application packages, SQL migrations (`001_merchants.sql`–`012_checkout_sessions.sql` + `seed.sql`), Docker Compose orchestration, and a `Jenkinsfile` CI pipeline:
+1. **Continuous Integration (`PayOps/Jenkinsfile` & `Payops-ecommerce/Jenkinsfile`)**:
+   - Validates `docker-compose.yml` and runs unit tests (`yarn test:unit` / `npm test`).
+   - Runs **SonarQube** static analysis (`sonar-scanner`) and blocks on `waitForQualityGate`.
+   - Builds all service images, boots an isolated Docker Compose stack, runs integration tests (`yarn test:integration` / `compose-smoke.mjs`) and HTTP health smoke checks, then pushes tagged images (`:${BUILD_NUMBER}` and `:latest`) to Docker Hub and (when `DEPLOY_TO_AWS = true`) Amazon ECR (`eu-north-1`).
+2. **Continuous Delivery (`payops-gitops` + Argo CD)**:
+   - Argo CD reconciles cluster state using the App-of-Apps pattern (`prune: true`, `selfHeal: true`) in ordered sync waves:
+     - **Wave `0`**: `ingress-nginx`
+     - **Wave `1`**: `payops` (`payops-control` namespace)
+     - **Wave `2`**: `ecommerce` (`ecommerce` namespace)
+     - **Wave `3`**: `monitoring` (`kube-prometheus-stack` in `monitoring`, prod only)
+   - Production secrets are synced from AWS Secrets Manager via External Secrets Operator (IRSA).
 
-- **`@payops/backend` (`PayOps/backend`)**: Express 4 API gateway & payment engine (`:3000` in Docker / `:3100` in `.env.example`). Provides API key auth (`sk_test_` / `sk_live_`) with `x-payops-mode` isolation and RBAC (`bcryptjs` + Redis cache), AES-256-GCM card vaulting, `SELECT ... FOR UPDATE` payment state machine, smart routing & GSM failover, idempotency, PII masking, Swagger UI (`/api-docs`), and Prometheus metrics (`/metrics`).
-- **`@payops/worker` (`PayOps/worker`)**: Background worker (`:3001` `/health`) consuming `payops:jobs:queue` via `BRPOP` (webhooks with replay, PDFKit invoice generation, billing runs) and `payops:analytics:*` Redis Streams via `XREADGROUP`.
-- **`@payops/frontend` (`PayOps/frontend`)**: React 18 + Vite Merchant Control Center served under `/payops/` (with `/checkout/:intentId` Hosted Checkout). Includes tabs for Payments & Simulator, Smart Routing & Chaos, Webhooks & Replay, Invoices & Billing, and RBAC & API Keys.
-- **`@payops/mock-psp` (`PayOps/mock-psp`)**: Dual Express mock PSPs (`MockStripe` on `:4001` with `/webhook` sink, `MockPaymob` on `:4002`) with `/admin/chaos` endpoints for latency, failure, and outage injection.
+---
 
-### 2. [`Payops-ecommerce`](Payops-ecommerce) — Microservices E-Commerce Platform
+## AWS Deployment Architecture (Terraform)
 
-A microservices commerce platform (`payops-microservices`) with strict database-per-service isolation (no cross-database foreign keys) and OpenTelemetry + Prometheus/Grafana/Tempo observability:
+The [`terraform/`](terraform) stack provisions the production/dev AWS infrastructure in `eu-north-1`:
 
-- **`services/web`**: Next.js 15 storefront (`/`, `/products`, `/cart`, `/account`, `/orders`, `/track`, `/checkout/success`, `/checkout/cancel`, `/admin/*`) and allowlisted BFF proxy forwarding to `commerce` and `identity`, plus `/api/invoice` for streaming PayOps PDF invoices.
-- **`services/commerce`**: Next.js 15 API + Prisma financial backend (`commerce-db`). Owns catalog, orders, coupons, double-entry ledger, outbox events, PayOps/Stripe webhook settlement, and `/api/internal/maintenance`.
-- **`services/identity`**: Node.js HTTP + Prisma service (`identity-db`, `:3200`) owning customer accounts (`scrypt` password hashing), sessions, and carts.
-- **`services/gateway`**: Built-in standalone PayOps-compatible gateway (`:3010` on host, PGlite/Postgres) used when running `Payops-ecommerce` standalone without the external `PayOps` stack.
-- **`worker`**: Maintenance container calling `commerce`'s `/api/internal/maintenance` endpoint every minute to reconcile/cancel abandoned checkouts.
+```mermaid
+flowchart TB
+    Internet["Internet Traffic"] --> NLB["AWS LoadBalancer (ingress-nginx)"]
+    subgraph VPC["VPC (10.0.0.0/16 prod · 10.1.0.0/16 dev)"]
+        subgraph Subnets["Public Subnets (eu-north-1a, eu-north-1b — no NAT Gateway)"]
+            subgraph EKS["Amazon EKS 1.36 (payops-prod-eks / payops-dev-eks)"]
+                NG["Managed Node Group (m7i-flex.large ON_DEMAND prod / t3.medium SPOT dev)"]
+                Addons["Core Add-ons: vpc-cni, coredns, kube-proxy, aws-ebs-csi-driver (gp3 default)"]
+                Helm["Helm Releases: ingress-nginx (regex enabled) & Argo CD"]
+                B2B["Namespace: payops-control (PayOps B2B + Postgres + Redis)"]
+                B2C["Namespace: ecommerce (Storefront B2C + Commerce/Identity DBs)"]
+            end
+        end
+    end
+    ECR["8 Amazon ECR Repos (Scan-on-Push, Keep Last 15)"] --> EKS
+    EBS["Encrypted gp3 EBS Volumes (PVCs)"] --> EKS
+    S3["Optional S3 Invoices Bucket + IRSA (enable_s3_invoices)"] -.-> B2B
+    CW["CloudWatch Logs (/aws/eks/cluster)"] --> EKS
+```
 
-### 3. [`payops-gitops`](payops-gitops) — Kubernetes GitOps & Cluster Operations
+- **Networking ([`modules/vpc`](terraform/modules/vpc/main.tf))**: Dedicated VPC (`10.0.0.0/16` in `prod`, `10.1.0.0/16` in `dev`), Internet Gateway, and 2 public subnets across `eu-north-1a` and `eu-north-1b` (cost-optimized without NAT Gateways), tagged with `kubernetes.io/role/elb = 1`.
+- **IAM & Security ([`modules/security`](terraform/modules/security/main.tf))**: Dedicated IAM roles for the EKS control plane (`AmazonEKSClusterPolicy`) and worker nodes (`AmazonEKSWorkerNodePolicy`, `AmazonEKS_CNI_Policy`, `AmazonEC2ContainerRegistryReadOnly`), plus an EKS OIDC provider for IRSA.
+- **Container Registry ([`modules/ecr`](terraform/modules/ecr/main.tf))**: 8 dedicated ECR repositories (`payops-backend`, `payops-worker`, `payops-frontend`, `payops-mock-psp`, `ecommerce-commerce`, `ecommerce-identity`, `ecommerce-web`, `ecommerce-worker`) with AES-256 encryption, scan-on-push, and a lifecycle policy keeping the 15 most recent images.
+- **EKS Cluster & Add-ons ([`modules/eks`](terraform/modules/eks/main.tf))**:
+  - EKS `1.36` with CloudWatch control-plane logs (`api`, `audit`, `authenticator`; 14-day retention in prod, 7-day in dev).
+  - Managed Node Group: `m7i-flex.large` `ON_DEMAND` (prod: 2–4 nodes) or `t3.medium` `SPOT` (dev: 2–4 nodes, desired 3).
+  - Core add-ons (`vpc-cni`, `coredns`, `kube-proxy`, `aws-ebs-csi-driver` with IRSA) plus automatic demotion of `gp2` in favor of an encrypted **`gp3` default StorageClass** (`WaitForFirstConsumer`) for all 4 stateful PVCs (`postgres`, `commerce-db`, `identity-db`, `invoice-storage`).
+  - Helm deployments for **`ingress-nginx`** (internet-facing AWS LoadBalancer with `strict-validate-path-type = false` and `use-forwarded-headers = true` for B2C regex paths like `/(?!api...)`) and **`argo-cd`**.
+- **Optional S3 Invoice Storage ([`modules/storage`](terraform/modules/storage/main.tf))**: Controlled by `enable_s3_invoices` (defaults to `false` while invoices use the EBS PVC). When enabled, provisions a private, versioned, AES-256 S3 bucket and an IRSA role bound to `payops-control:payops-invoices-sa`.
 
-Manages the Kubernetes desired state for `PayOps`, `Payops-ecommerce`, and cluster add-ons using Argo CD's App-of-Apps pattern (`prune: true`, `selfHeal: true`):
+Deploy AWS infrastructure with Terraform:
 
-- **Environments**:
-  - `kind-dev` (`apps/bootstrap/root-app-kind.yaml` → `apps/clusters/kind-dev`): Local Kind cluster routing `payops.localhost` and `shop.localhost` through `ingress-nginx` (`ClusterIP`). Secrets are encrypted with `ansible-vault` (`ops/ansible/vars/local-dev-secrets.yml`).
-  - `eks-prod` (`apps/bootstrap/root-app.yaml` → `apps/clusters/eks-prod`): Production EKS cluster (`payops-prod-eks` in `eu-north-1`) with AWS NLB `ingress-nginx`, AWS ECR images, External Secrets Operator (`SecretStore` + `ExternalSecret` via IRSA from AWS Secrets Manager), and `kube-prometheus-stack` (Prometheus, Grafana, Alertmanager).
-- **Sync Waves**: `0` (`ingress-nginx`) → `1` (`payops` in `payops-control`) → `2` (`ecommerce` in `ecommerce`) → `3` (`monitoring` in `monitoring`, prod only).
-- **Automation (`ops/ansible/`)**: `prepare-kind-dev.yml` and `prepare-eks.yml` playbooks for one-command cluster bootstrapping.
+```bash
+cd terraform
+terraform init
+terraform workspace select prod || terraform workspace new prod
+terraform plan -var-file="environments/prod.tfvars"
+terraform apply -var-file="environments/prod.tfvars"
+```
 
 ---
 
@@ -200,3 +265,4 @@ ansible-playbook ops/ansible/prepare-eks.yml \
 - **PayOps**: [`PayOps/README.md`](PayOps/README.md) · [`PayOps/PAYOPS_ARCHITECTURE.md`](PayOps/PAYOPS_ARCHITECTURE.md) · [`PayOps/payops-contract.md`](PayOps/payops-contract.md)
 - **Payops-ecommerce**: [`Payops-ecommerce/README.md`](Payops-ecommerce/README.md) · [`Payops-ecommerce/docs/ARCHITECTURE.md`](Payops-ecommerce/docs/ARCHITECTURE.md) · [`Payops-ecommerce/docs/API.md`](Payops-ecommerce/docs/API.md) · [`Payops-ecommerce/docs/GATEWAY.md`](Payops-ecommerce/docs/GATEWAY.md) · [`Payops-ecommerce/docs/OPERATIONS.md`](Payops-ecommerce/docs/OPERATIONS.md)
 - **payops-gitops**: [`payops-gitops/README.md`](payops-gitops/README.md) · [`payops-gitops/ops/ansible/README.md`](payops-gitops/ops/ansible/README.md)
+- **terraform**: [`terraform/README.md`](terraform/README.md)
