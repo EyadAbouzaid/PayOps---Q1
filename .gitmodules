@@ -1,0 +1,9 @@
+[submodule "PayOps"]
+	path = PayOps
+	url = https://github.com/MohamedTantawey/PayOps.git
+[submodule "Payops-ecommerce"]
+	path = Payops-ecommerce
+	url = https://github.com/abdalrhman-mostafa/Payops-ecommerce.git
+[submodule "payops-gitops"]
+	path = payops-gitops
+	url = https://github.com/abdalrhman-mostafa/payops-gitops.git
