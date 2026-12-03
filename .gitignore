@@ -1,0 +1,9 @@
+
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+tfplan
+*.tfplan
+*.tfvars
+!environments/*.tfvars
+!terraform.tfvars.example
