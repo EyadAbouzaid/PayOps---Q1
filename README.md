@@ -156,10 +156,11 @@ Deploy AWS infrastructure with Terraform:
 
 ```bash
 cd terraform
+cp prod.tfvars.example prod.tfvars
 terraform init
 terraform workspace select prod || terraform workspace new prod
-terraform plan -var-file="environments/prod.tfvars"
-terraform apply -var-file="environments/prod.tfvars"
+terraform plan -var-file=prod.tfvars
+terraform apply -var-file=prod.tfvars
 ```
 
 ---
