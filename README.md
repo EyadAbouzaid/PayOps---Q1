@@ -23,8 +23,10 @@ PayOps Platform models a complete **Business-to-Business-to-Consumer (B2B2C)** c
 ## System Design & Backend API Workflow
 
 ```mermaid
-flowchart LR
-    User(["Customer / Merchant Browser"]) -->|"/ , /products, /cart, /admin"| Ing["ingress-nginx"]
+flowchart TB
+    User(["Customer / Merchant Browser"])
+    Ing["ingress-nginx"]
+    User -->|"/ , /products, /cart, /admin"| Ing
     User -->|"/payops , /checkout/:intentId"| Ing
 
     subgraph ECOM["Payops-ecommerce · namespace ecommerce"]
@@ -77,6 +79,9 @@ flowchart LR
     class Web,Identity,Commerce,EcomWorker,PayOpsFE,PayOpsBE,PayOpsWorker svc
     class CommerceDB,IdentityDB,PayOpsDB,Redis store
     class MockPSP external
+
+    style ECOM fill:#F7FAFC,stroke:#2F6DA8,stroke-width:1px,color:#16222E
+    style CTRL fill:#FAF7FD,stroke:#6B4E9B,stroke-width:1px,color:#16222E
 ```
 
 ### Backend APIs
@@ -104,7 +109,7 @@ flowchart LR
 ## CI/CD Workflow (Jenkins + SonarQube + Argo CD GitOps)
 
 ```mermaid
-flowchart LR
+flowchart TB
     Git["Git Push<br/>PayOps / Payops-ecommerce"]
 
     subgraph CI["Continuous Integration · Jenkins"]
@@ -136,6 +141,9 @@ flowchart LR
     class Jenkins,Unit,Sonar,Build,E2E,PushImg ci
     class GitOps,Argo cd
     class K8s target
+
+    style CI fill:#F7FAFC,stroke:#2F6DA8,stroke-width:1px,color:#16222E
+    style CD fill:#F4FAF8,stroke:#1F7A6F,stroke-width:1px,color:#16222E
 ```
 
 1. **Continuous Integration (`PayOps/Jenkinsfile` & `Payops-ecommerce/Jenkinsfile`)**:
