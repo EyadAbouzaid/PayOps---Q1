@@ -25,3 +25,7 @@ output "ebs_csi_role_arn" {
 output "default_storage_class_name" {
   value = kubernetes_storage_class_v1.gp3.metadata[0].name
 }
+
+output "eso_irsa_role_arn" {
+  value = var.enable_eso_irsa ? aws_iam_role.eso[0].arn : null
+}

@@ -50,6 +50,8 @@ module "eks" {
   enable_argocd               = var.enable_argocd
   argocd_chart_version        = var.argocd_chart_version
   argocd_service_type         = var.argocd_service_type
+  enable_eso_irsa             = var.enable_eso_irsa
+  eso_secret_prefixes         = var.eso_secret_prefixes
 }
 
 module "storage" {

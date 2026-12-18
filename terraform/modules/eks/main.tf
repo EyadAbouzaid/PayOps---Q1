@@ -177,6 +177,67 @@ resource "kubernetes_storage_class_v1" "gp3" {
 }
 
 # =============================================================================
+# 4b. EXTERNAL SECRETS OPERATOR IRSA (read access to AWS Secrets Manager)
+# =============================================================================
+# The GitOps bootstrap expects Terraform to hand it this role:
+# trust subject system:serviceaccount:external-secrets:external-secrets.
+
+data "aws_caller_identity" "current" {}
+
+data "aws_iam_policy_document" "eso_assume" {
+  count = var.enable_eso_irsa ? 1 : 0
+
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+    principals {
+      type        = "Federated"
+      identifiers = [aws_iam_openid_connect_provider.eks.arn]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "${local.oidc_provider_url}:sub"
+      values   = ["system:serviceaccount:external-secrets:external-secrets"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "${local.oidc_provider_url}:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "eso" {
+  count              = var.enable_eso_irsa ? 1 : 0
+  name               = "${var.cluster_name}-eso-secrets-role"
+  assume_role_policy = data.aws_iam_policy_document.eso_assume[0].json
+}
+
+data "aws_iam_policy_document" "eso_secrets" {
+  count = var.enable_eso_irsa ? 1 : 0
+
+  statement {
+    sid     = "ReadPayOpsSecretPrefixes"
+    actions = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+    resources = [
+      for prefix in var.eso_secret_prefixes :
+      "arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:${prefix}*"
+    ]
+  }
+}
+
+resource "aws_iam_policy" "eso_secrets" {
+  count  = var.enable_eso_irsa ? 1 : 0
+  name   = "${var.cluster_name}-eso-secrets-policy"
+  policy = data.aws_iam_policy_document.eso_secrets[0].json
+}
+
+resource "aws_iam_role_policy_attachment" "eso_secrets" {
+  count      = var.enable_eso_irsa ? 1 : 0
+  role       = aws_iam_role.eso[0].name
+  policy_arn = aws_iam_policy.eso_secrets[0].arn
+}
+
+# =============================================================================
 # 5. NGINX INGRESS CONTROLLER (Configured for B2C Regex Paths)
 # =============================================================================
 
