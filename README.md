@@ -112,38 +112,35 @@ flowchart TB
 flowchart TB
     Git["Git Push<br/>PayOps / Payops-ecommerce"]
 
-    subgraph CI["Continuous Integration · Jenkins"]
-        Jenkins["Jenkins CI"]
-        Unit["Unit Tests &<br/>Compose Config Validation"]
-        Sonar["SonarQube Analysis<br/>& Quality Gate"]
-        Build["Docker Compose Build<br/>8 Images"]
-        E2E["Isolated Compose Stack<br/>+ Integration & Smoke Tests"]
-        PushImg["Push Tagged Images<br/>Docker Hub & Amazon ECR"]
-        Jenkins --> Unit --> Sonar --> Build --> E2E --> PushImg
-    end
+    CIH["Continuous Integration · Jenkins"]
+    Jenkins["Jenkins CI"]
+    Unit["Unit Tests &<br/>Compose Config Validation"]
+    Sonar["SonarQube Analysis<br/>& Quality Gate"]
+    Build["Docker Compose Build<br/>8 Images"]
+    E2E["Isolated Compose Stack<br/>+ Integration & Smoke Tests"]
+    PushImg["Push Tagged Images<br/>Docker Hub & Amazon ECR"]
 
-    subgraph CD["Continuous Delivery · Argo CD"]
-        GitOps["payops-gitops<br/>Kustomize Overlays"]
-        Argo["Argo CD<br/>App-of-Apps, selfHeal & prune"]
-        K8s["Kind (dev) / Amazon EKS (prod)"]
-        GitOps --> Argo --> K8s
-    end
+    CDH["Continuous Delivery · Argo CD"]
+    GitOps["payops-gitops<br/>Kustomize Overlays"]
+    Argo["Argo CD<br/>App-of-Apps, selfHeal & prune"]
+    K8s["Kind (dev) / Amazon EKS (prod)"]
 
-    Git --> Jenkins
-    PushImg --> GitOps
+    Git --> CIH
+    CIH --> Jenkins --> Unit --> Sonar --> Build --> E2E --> PushImg
+    PushImg --> CDH
+    CDH --> GitOps --> Argo --> K8s
 
     classDef trigger fill:#16222E,stroke:#16222E,color:#FFFFFF
+    classDef header fill:#F2F6FA,stroke:#F2F6FA,color:#2F6DA8
     classDef ci fill:#EAF2FA,stroke:#2F6DA8,color:#16222E
     classDef cd fill:#E4F2EF,stroke:#1F7A6F,color:#16222E
     classDef target fill:#FDF1E3,stroke:#B4762A,color:#16222E
 
     class Git trigger
+    class CIH,CDH header
     class Jenkins,Unit,Sonar,Build,E2E,PushImg ci
     class GitOps,Argo cd
     class K8s target
-
-    style CI fill:#F7FAFC,stroke:#2F6DA8,stroke-width:1px,color:#16222E
-    style CD fill:#F4FAF8,stroke:#1F7A6F,stroke-width:1px,color:#16222E
 ```
 
 1. **Continuous Integration (`PayOps/Jenkinsfile` & `Payops-ecommerce/Jenkinsfile`)**:
