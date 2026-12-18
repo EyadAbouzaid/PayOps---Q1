@@ -1,9 +1,15 @@
-
-**/.terraform/*
+# Terraform state and plans never belong in git
+**/.terraform/
 *.tfstate
 *.tfstate.*
-tfplan
+*.tfstate.backup
+.terraform.tfstate.lock.info
 *.tfplan
+tfplan
+crash.log
+crash.*.log
+
+# Real variable files stay local, examples are committed
 *.tfvars
-!environments/*.tfvars
-!terraform.tfvars.example
+*.tfvars.json
+!*.tfvars.example
