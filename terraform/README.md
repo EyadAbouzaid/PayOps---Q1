@@ -2,7 +2,7 @@
 
 **Eyad Abouzaid** · Cloud & IaC lane · `terraform/` in the PayOps umbrella repo
 
-`eu-north-1` · Amazon EKS 1.36 · Terraform ≥ 1.6 · 5 modules (4 enabled by default) · 41 resource and data blocks inside modules · 25 root inputs
+`eu-north-1` · Amazon EKS 1.36 · Terraform ≥ 1.6 · 5 modules (4 enabled by default) · 47 resource and data blocks inside modules · 27 root inputs
 
 ![PayOps AWS architecture](docs/aws-architecture.jpg)
 
@@ -35,16 +35,16 @@ Terraform uses the `kubernetes` and `helm` providers to seed the cluster. The ha
 | Amazon EC2 | Managed node group backing the cluster: desired 2, min 2, max 4. Instance type and capacity type are variables. | `modules/eks`. Nodes sit in the two public subnets. |
 | EKS add-ons | `vpc-cni`, `coredns`, `kube-proxy`, `aws-ebs-csi-driver`. | Managed add-on resources, not `kubectl`; the CSI driver runs under its own IRSA role. |
 | Amazon ECR | Eight repositories, one per service, scan-on-push, AES-256, lifecycle keeping 15 images. | `modules/ecr`, `for_each` over a list variable. |
-| AWS IAM | Cluster role, node role, EBS CSI role, optional invoices role; assume-role policies built with policy documents. | `modules/security`, `modules/eks`, `modules/storage`. |
+| AWS IAM | Cluster role, node role, EBS CSI role, External Secrets Operator role, optional invoices role; assume-role policies built with policy documents. | `modules/security`, `modules/eks`, `modules/storage`. |
 | IAM OIDC provider + STS | IRSA: pods assume a role through the cluster's OIDC issuer, scoped to a namespace and service account. | Created in `modules/eks` from the cluster issuer and a TLS thumbprint. |
 | Amazon EBS (gp3) | Block storage for the four stateful claims: `postgres`, `commerce-db`, `identity-db`, `invoice-storage`. | Volumes are created by the CSI driver when a claim binds; Terraform owns the StorageClass. |
 | Elastic Load Balancing | Internet-facing load balancer for `ingress-nginx`. The architecture diagram above shows the app entry over HTTP on port 80. The app Ingress manifests configure no TLS for these routes. | Created at runtime by the `LoadBalancer` service. Terraform sets the service type and internet-facing scheme. |
 | Amazon CloudWatch Logs | One log group for control-plane logs, 14-day retention. | `modules/eks`. No agent, no Container Insights. |
 | Amazon S3 | Invoice bucket with versioning, AES-256 and public access blocked, plus an IRSA role. | `modules/storage`, `count = 0`: written, not applied. Invoices live on the EBS claim. |
 
-**AWS Secrets Manager:** Ansible installs External Secrets Operator and passes it an existing IRSA role. GitOps `SecretStore` and `ExternalSecret` manifests sync values from Secrets Manager into Kubernetes Secrets in `payops-control` and `ecommerce`.
+**AWS Secrets Manager:** Terraform creates the operator's IRSA role and a policy limited to the secret prefixes the manifests read (`payops/prod/`, `ecommerce/prod/`, `monitoring/prod/`). Ansible installs External Secrets Operator and annotates its service account with that role ARN. GitOps `SecretStore` and `ExternalSecret` manifests then sync values into Kubernetes Secrets in `payops-control`, `ecommerce` and `monitoring`.
 
-Terraform does not provision the ESO role or Secrets Manager values. It also does not provision a NAT gateway, RDS, ACM certificates, Route 53 records, or the AWS Load Balancer Controller.
+Terraform does not create Secrets Manager values. It also does not provision a NAT gateway, RDS, ACM certificates, Route 53 records, or the AWS Load Balancer Controller.
 
 ## 3. Module reference
 
@@ -58,7 +58,7 @@ Creates the VPC with DNS hostnames enabled, an internet gateway, two public subn
 
 Creates a role for the control plane (`AmazonEKSClusterPolicy`) and a separate role for the nodes (`AmazonEKSWorkerNodePolicy`, `AmazonEKS_CNI_Policy`, `AmazonEC2ContainerRegistryReadOnly`), with assume-role policies built from `aws_iam_policy_document`. Hands over both role ARNs to the cluster module.
 
-**Decision.** Separate roles let the control plane and workers receive different policies. The node role gets read-only ECR access for image pulls, alongside the EKS worker and CNI policies. Terraform defines separate IRSA roles for EBS CSI and the optional invoice bucket.
+**Decision.** Separate roles let the control plane and workers receive different policies. The node role gets read-only ECR access for image pulls, alongside the EKS worker and CNI policies. Terraform defines separate IRSA roles for EBS CSI, the External Secrets Operator and the optional invoice bucket. Each one trusts a single namespace and service account through the cluster's OIDC provider, so no pod carries static AWS keys.
 
 ### `modules/ecr` — registry
 
@@ -74,7 +74,7 @@ Creates a private, versioned, AES-256 S3 bucket with public access blocked, an I
 
 ### `modules/eks` — cluster, nodes, add-ons, StorageClass, Helm
 
-Creates the CloudWatch log group and the cluster, the managed node group, an OIDC provider with a thumbprint read from `tls_certificate`, the three core add-ons plus the EBS CSI driver with its IRSA role, the demotion of the legacy `gp2` default and an encrypted `gp3` default StorageClass, and two Helm releases: `ingress-nginx` (internet-facing `LoadBalancer`) and `argo-cd` (`ClusterIP`).
+Creates the CloudWatch log group and the cluster, the managed node group, an OIDC provider with a thumbprint read from `tls_certificate`, the three core add-ons plus the EBS CSI driver with its IRSA role, an IRSA role and scoped Secrets Manager policy for the External Secrets Operator, the demotion of the legacy `gp2` default and an encrypted `gp3` default StorageClass, and two Helm releases: `ingress-nginx` (internet-facing `LoadBalancer`) and `argo-cd` (`ClusterIP`).
 
 **Decisions.**
 
@@ -95,7 +95,7 @@ Network, compute and storage decisions for the PayOps demo. Each one removes or 
 | :--- | :--- | :--- |
 | Public subnets, no NAT gateway | No NAT gateway hourly or data-processing charges. The project deck estimated $33–66/month in NAT gateway charges before data processing. | Nodes have public IPs and no private-subnet boundary. Public IPv4 and applicable network transfer can still cost money. |
 | One public load balancer | A single `ingress-nginx` entry point routes both apps by path, avoiding a second load balancer. The deck estimated $16–20/month for the one it kept. | Both apps share the ingress failure domain and routing rules. The app routes shown are HTTP on port 80, without TLS configured. |
-| Right-size worker capacity | The demo used two `m7i-flex.large` nodes; the group config is desired/min 2, max 4. More VPC CNI pod slots than `t3.medium` lets the demo fit more pods per node rather than paying for extra nodes just for IP capacity. | Higher capacity per node is not a claim of cheaper instances. Nodes need spare capacity for failures and bursts; no autoscaler is wired in Terraform. The checked-in default is `t3.large`. |
+| Right-size worker capacity | The demo used two `m7i-flex.large` nodes; the group config is desired/min 2, max 4. More VPC CNI pod slots than `t3.medium` lets the demo fit more pods per node rather than paying for extra nodes just for IP capacity. | Higher capacity per node is not a claim of cheaper instances. Nodes need spare capacity for failures and bursts; no autoscaler is wired in Terraform. The default is `m7i-flex.large`, the type the demo ran; `dev.tfvars.example` uses `t3.medium` on Spot. |
 | PostgreSQL on EKS, no RDS | Three PostgreSQL StatefulSets use existing worker capacity and encrypted `gp3` volumes instead of adding a managed database bill. | Postgres takes CPU, RAM and storage from the cluster. Backups, restores, patching and failover are the team's responsibility. |
 | Encrypted `gp3` by default | The four claims inherit `gp3` instead of `gp2`. `gp3` has a lower storage price per GiB than `gp2` and decouples performance from volume size, so extra capacity is not needed just for baseline I/O. | EBS volumes still cost money and live in one AZ. `WaitForFirstConsumer` picks the AZ at first binding; it does not make a volume portable between zones. |
 
@@ -117,7 +117,7 @@ Still billed: EKS control plane, EC2 workers, the public load balancer, EBS and 
 
 - **Environment from the workspace.** `local.env` falls back from `terraform.workspace`, and the cluster name is derived from it, so dev and prod are the same code with two states.
 - **Tags set once.** `default_tags` sets `Project`, `Environment`, `Orchestrator`, `GitOps` and `ManagedBy` on taggable resources that support AWS provider default tags.
-- **Feature flags instead of forks.** `enable_s3_invoices`, `enable_ingress_nginx` and `enable_argocd` gate the optional parts, so the same stack can be applied with less.
+- **Feature flags instead of forks.** `enable_s3_invoices`, `enable_ingress_nginx`, `enable_argocd` and `enable_eso_irsa` gate the optional parts, so the same stack can be applied with less.
 - **Cluster-scoped providers.** The `kubernetes` and `helm` providers authenticate with a token from `aws_eks_cluster_auth` and the cluster CA, so no kubeconfig file is required to apply.
 - **State is local.** No backend block or shared state locking. That keeps setup simple for one operator, but is the first thing to change for a team.
 
@@ -148,6 +148,7 @@ To check the code without touching AWS: `terraform init -backend=false` then `te
 | `kubectl get pvc -A` | The 4 app claims are Bound after workloads start; other namespaces may have additional claims |
 | `kubectl get svc -n ingress-nginx` | external hostname assigned, not pending |
 | `kubectl get pods -n argocd` | Argo CD pods running |
+| `kubectl -n external-secrets get sa external-secrets -o jsonpath='{.metadata.annotations.eks\.amazonaws\.com/role-arn}'` | the ARN from `terraform output eso_irsa_role_arn` |
 | `aws ecr describe-repositories` | 8 project repositories, scan-on-push enabled |
 | `aws logs describe-log-groups` | PayOps EKS log group, 14-day retention |
 
@@ -155,9 +156,9 @@ To check the code without touching AWS: `terraform init -backend=false` then `te
 
 - **No remote state.** The next change is a shared S3 backend with state locking so operators can work against the same state.
 - **The provider lock file was gitignored.** It is committed now (`.terraform.lock.hcl`, generated by `terraform init -backend=false`), so every machine resolves the same provider versions.
-- **External Secrets Operator has no IRSA role in Terraform.** The Ansible bootstrap takes an existing role ARN and annotates the operator service account; it does not create the role.
+- **The External Secrets Operator role is defined, not applied.** Terraform creates the role and the scoped policy, and a fresh apply hands the ARN to Ansible. The running demo cluster was bootstrapped before the role existed, so the operator there still uses the role it was given.
 - **Ingress ownership overlaps.** Terraform seeds `ingress-nginx` and the GitOps root also includes it. Choose one owner before enabling both paths.
-- **Instance type drift.** `variables.tf` defaults to `t3.large`; `prod.tfvars.example` sets `m7i-flex.large`. The default is still the older type, so read the example file.
+- **Instance type is a variable, not a policy.** The default is `m7i-flex.large` to match the demo; `dev.tfvars.example` uses `t3.medium` on Spot. Apply the file you mean rather than relying on the default.
 - **Public subnets only.** Next: private subnets with VPC endpoints for ECR, S3 and CloudWatch, and NAT only where required.
 - **No autoscaler in Terraform.** The node group has explicit size bounds; no automatic scaling controller is defined here.
 
@@ -166,7 +167,7 @@ To check the code without touching AWS: `terraform init -backend=false` then `te
 This is the outline of the standalone 12-slide Cloud & IaC presentation. The project estimates and checked-in defaults are kept separate in the notes above.
 
 - Open with the problem, not the tool: a real cluster on a student budget, six things it had to prove and three constraints it had to respect.
-- Three tools, three time horizons: Terraform owns the cloud, Ansible runs once, Argo CD reconciles workloads from Git. The ESO role is supplied outside Terraform, and ingress ownership still needs a single owner.
+- Three tools, three time horizons: Terraform owns the cloud, Ansible runs once, Argo CD reconciles workloads from Git. Terraform hands Ansible the ESO role, and ingress ownership still needs a single owner.
 - The modules and what each hands over, then the state decision: local today, remote with locking next.
 - What one apply builds: 4 enabled modules, 2 subnets, 4 add-ons, 2 Helm releases, 8 ECR repositories, 2 nodes desired (max 4), about 15 minutes to rebuild the cluster, and no app secret values in Terraform configuration.
 - Five trade-offs with money attached: NAT at $33–66 a month, load balancer at $16–20, no RDS bill, the node type chosen for its pod density, and invoice storage on a `ReadWriteOnce` volume.
@@ -174,7 +175,7 @@ This is the outline of the standalone 12-slide Cloud & IaC presentation. The pro
 
 The 15-minute rebuild is the deck's own figure, labelled as approximate, not a measurement. The cost figures are the deck's, not recomputed here.
 
-> **Reviewing this repo?** Start with `modules/eks/main.tf` (OIDC provider, EBS CSI role, `gp3` handover, Helm releases), `modules/vpc/main.tf` (the no-NAT network), and `modules/storage/main.tf` (the count-gated module and its trust policy).
+> **Reviewing this repo?** Start with `modules/eks/main.tf` (OIDC provider, EBS CSI and ESO roles, `gp3` handover, Helm releases), `modules/vpc/main.tf` (the no-NAT network), and `modules/storage/main.tf` (the count-gated module and its trust policy).
 
 ---
 

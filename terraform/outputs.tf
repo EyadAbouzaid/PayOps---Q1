@@ -36,6 +36,11 @@ output "invoices_irsa_role_arn" {
   value       = var.enable_s3_invoices ? module.storage[0].invoices_irsa_role_arn : null
 }
 
+output "eso_irsa_role_arn" {
+  description = "IRSA Role ARN for the External Secrets Operator (null when enable_eso_irsa = false)"
+  value       = module.eks.eso_irsa_role_arn
+}
+
 output "configure_kubectl" {
   description = "Command to configure local kubeconfig"
   value       = "aws eks update-kubeconfig --region ${var.aws_region} --name ${module.eks.cluster_name}"

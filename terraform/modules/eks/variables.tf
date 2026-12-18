@@ -73,3 +73,11 @@ variable "argocd_chart_version" {
 variable "argocd_service_type" {
   type = string
 }
+
+variable "enable_eso_irsa" {
+  type = bool
+}
+
+variable "eso_secret_prefixes" {
+  type = list(string)
+}

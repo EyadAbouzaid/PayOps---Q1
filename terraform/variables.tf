@@ -43,7 +43,7 @@ variable "kubernetes_version" {
 variable "node_instance_types" {
   description = "EC2 instance types for the EKS Managed Node Group"
   type        = list(string)
-  default     = ["t3.large"]
+  default     = ["m7i-flex.large"]
 }
 
 variable "node_capacity_type" {
@@ -137,6 +137,18 @@ variable "argocd_service_type" {
   description = "Kubernetes Service type for argocd-server (ClusterIP for port-forward, or LoadBalancer)"
   type        = string
   default     = "ClusterIP"
+}
+
+variable "enable_eso_irsa" {
+  description = "Create the IRSA role the External Secrets Operator uses to read AWS Secrets Manager"
+  type        = bool
+  default     = true
+}
+
+variable "eso_secret_prefixes" {
+  description = "Secrets Manager name prefixes the External Secrets Operator may read (from the GitOps SecretStore manifests)"
+  type        = list(string)
+  default     = ["payops/prod/", "ecommerce/prod/", "monitoring/prod/"]
 }
 
 variable "enable_s3_invoices" {
