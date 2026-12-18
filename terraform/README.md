@@ -50,15 +50,15 @@ Terraform does not create Secrets Manager values. It also does not provision a N
 
 ### `modules/vpc` — network
 
-Creates the VPC with DNS hostnames enabled, an internet gateway, two public subnets, a public route table and its associations. Hands over `public_subnet_ids` to EKS and exposes `vpc_id` as a module output.
+Creates the VPC with DNS hostnames enabled, an internet gateway, two public subnets, a public route table and its associations. Hands over `public_subnet_ids` to EKS and exposes `vpc_id`.
 
-**Decision.** EKS needs at least two availability zones. The `elb` tag marks the subnets for public load balancer discovery. There is no NAT gateway: it bills by the hour in every zone you put one in, before it moves a byte, and no workload in this cluster must stay private. The trade-off is that nodes have public IPs: security groups control network access, but there is no private-subnet boundary.
+**Decision.** EKS needs two availability zones, and the `elb` tag marks the subnets for public load balancer discovery. There is no NAT gateway: it bills hourly in every zone before it moves a byte, and on a demo budget that charge bought nothing. The trade-off is explicit: nodes have public IPs, no private-subnet boundary, and the only boundary is the security group EKS attaches to the node group, which this configuration does not touch. Private subnets, a NAT per zone and VPC endpoints are recorded as deferred in the cost section, not as a saving.
 
 ### `modules/security` — IAM
 
-Creates a role for the control plane (`AmazonEKSClusterPolicy`) and a separate role for the nodes (`AmazonEKSWorkerNodePolicy`, `AmazonEKS_CNI_Policy`, `AmazonEC2ContainerRegistryReadOnly`), with assume-role policies built from `aws_iam_policy_document`. Hands over both role ARNs to the cluster module.
+Creates a role for the control plane (`AmazonEKSClusterPolicy`) and a separate role for the nodes (`AmazonEKSWorkerNodePolicy`, `AmazonEKS_CNI_Policy`, `AmazonEC2ContainerRegistryReadOnly`), with assume-role policies built from `aws_iam_policy_document`.
 
-**Decision.** Separate roles let the control plane and workers receive different policies. The node role gets read-only ECR access for image pulls, alongside the EKS worker and CNI policies. Terraform defines separate IRSA roles for EBS CSI, the External Secrets Operator and the optional invoice bucket. Each one trusts a single namespace and service account through the cluster's OIDC provider, so no pod carries static AWS keys.
+**Decision.** Separate roles give the control plane and workers different policies: the node role gets read-only ECR access for image pulls. Terraform also defines separate IRSA roles for EBS CSI, the External Secrets Operator and the optional invoice bucket, each scoped to one namespace and service account through the cluster's OIDC provider, so no pod carries static AWS keys.
 
 ### `modules/ecr` — registry
 
@@ -81,7 +81,7 @@ Creates the CloudWatch log group and the cluster, the managed node group, an OID
 - **IRSA instead of instance-profile permissions.** The EBS CSI role trusts only `kube-system:ebs-csi-controller-sa`. For this AWS access, the CSI controller uses credentials from IRSA instead of node-role permissions or static AWS keys.
 - **`gp3` as the cluster default.** The four app claims omit `storageClassName` and inherit the cluster default. Other claims, including monitoring storage, are outside this count. Terraform demotes `gp2` and creates a `gp3` class with `WaitForFirstConsumer`, which delays provisioning until Kubernetes can pick a zone for the first consuming pod.
 - **Add-ons as resources, not runbook steps.** Core networking and the storage driver are part of the same Terraform configuration. The application bootstrap is a separate step.
-- **`ingress-nginx` with `strict-validate-path-type = false` and forwarded headers.** The storefront ingress uses `ImplementationSpecific` paths with negative lookaheads, which the NGINX admission webhook can reject under strict path validation. The architecture diagram above is a route overview, not an evaluation order: the manifests mix `Prefix` rules and regex, so longest-prefix alone does not describe all routing.
+- **`ingress-nginx` with `strict-validate-path-type = false` and forwarded headers.** The storefront ingress uses `ImplementationSpecific` paths with negative lookaheads, which the NGINX admission webhook can reject under strict path validation. The architecture diagram's *longest-prefix match* caption is a simplification: the manifests mix `Prefix` rules and regex, so longest-prefix alone does not describe all routing.
 - **Two Helm releases in Terraform.** Terraform seeds `ingress-nginx` and Argo CD. Ansible later upgrades Argo CD and starts GitOps; the EKS app set separately declares `ingress-nginx`. Pick one owner for ingress before relying on both definitions together.
 - **Control-plane logs only.** Metrics come from Prometheus, and log ingestion is billed per gigabyte.
 
@@ -148,9 +148,9 @@ To check the code without touching AWS: `terraform init -backend=false` then `te
 | `kubectl get pvc -A` | The 4 app claims are Bound after workloads start; other namespaces may have additional claims |
 | `kubectl get svc -n ingress-nginx` | external hostname assigned, not pending |
 | `kubectl get pods -n argocd` | Argo CD pods running |
-| `kubectl -n external-secrets get sa external-secrets -o jsonpath='{.metadata.annotations.eks\.amazonaws\.com/role-arn}'` | the ARN from `terraform output eso_irsa_role_arn` |
-| `aws ecr describe-repositories` | 8 project repositories, scan-on-push enabled |
-| `aws logs describe-log-groups` | PayOps EKS log group, 14-day retention |
+| `kubectl -n external-secrets get sa external-secrets -o jsonpath='{.metadata.annotations.eks\.amazonaws\.com/role-arn}'` | the ARN from `terraform output eso_irsa_role_arn`, annotated after the Day 1 Ansible bootstrap |
+| `aws ecr describe-repositories --region eu-north-1` | 8 project repositories, scan-on-push enabled |
+| `aws logs describe-log-groups --region eu-north-1` | PayOps EKS log group, 14-day retention |
 
 ## 7. Known gaps and next steps
 
